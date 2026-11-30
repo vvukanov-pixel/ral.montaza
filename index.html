@@ -66,7 +66,8 @@ td{padding:5px 4px;border-bottom:1px solid #e6e6e6}
   </div>
 
   <label>1. Ponuda ili skica (PDF / slika)</label>
-  <input type="file" accept="application/pdf,image/*" onchange="ucitaj(this)"/>
+  <input type="file" accept="application/pdf,image/*" multiple onchange="ucitaj(this)"/>
+  <div class="ok" style="font-size:11px">Možeš odabrati više ponuda odjednom (isti kupac) — zbroje se zajedno.</div>
   <div id="info" class="ok">Dimenzije su uvijek u mm.</div>
 
   <details class="no-print" style="margin-top:8px">
@@ -439,71 +440,104 @@ function parsaj(txt){
   return out;
 }
 
-async function ucitaj(el){
-  const f = el.files && el.files[0];
-  if(!f) return;
-  const info = document.getElementById("info");
-  info.textContent = "Čitam ponudu…";
-  try{
-    let text = "";
-    if(f.type==="application/pdf" || /\.pdf$/i.test(f.name)){
-      if(!window.pdfjsLib) throw new Error("PDF čitač nije učitan");
-      pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
-      const pdf = await pdfjsLib.getDocument({data: await f.arrayBuffer()}).promise;
-      const canvases = [];
-      for(let i=1;i<=pdf.numPages;i++){
-        const page = await pdf.getPage(i);
-        const c = await page.getTextContent();
-        text += c.items.map(x=>x.str).join(" ").replace(/\s+/g," ") + "\n";
+async function procitajTekst(f, info, oznaka){
+  let text = "";
+  if(f.type==="application/pdf" || /\.pdf$/i.test(f.name)){
+    if(!window.pdfjsLib) throw new Error("PDF čitač nije učitan");
+    pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+    const pdf = await pdfjsLib.getDocument({data: await f.arrayBuffer()}).promise;
+    const pages = [];
+    for(let i=1;i<=pdf.numPages;i++){
+      const page = await pdf.getPage(i);
+      const c = await page.getTextContent();
+      text += c.items.map(x=>x.str).join(" ").replace(/\s+/g," ") + "\n";
+      pages.push(page);
+    }
+    if(!parsaj(text).length && window.Tesseract){
+      info.textContent = oznaka + "Skica — čitam crteže (OCR), pričekaj…";
+      for(const page of pages){
         const vp = page.getViewport({scale: 1.5});
         const canvas = document.createElement("canvas");
         canvas.width = vp.width; canvas.height = vp.height;
         await page.render({canvasContext: canvas.getContext("2d"), viewport: vp}).promise;
-        canvases.push(canvas);
+        const { data } = await Tesseract.recognize(canvas, "eng");
+        text += "\n" + (data.text||"");
       }
-      let found0 = parsaj(text);
-      if(!found0.length && window.Tesseract){
-        info.textContent = "Skica — čitam crteže (OCR), pričekaj…";
-        for(const canvas of canvases){
-          const { data } = await Tesseract.recognize(canvas, "eng");
-          text += "\n" + (data.text||"");
-        }
-      }
-    } else if(f.type.startsWith("image/") && window.Tesseract){
-      info.textContent = "Čitam sliku skice…";
-      const url = await new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=rej; r.readAsDataURL(f); });
-      const { data } = await Tesseract.recognize(url, "eng");
-      text = data.text||"";
-    } else {
-      info.className = "warn";
-      info.textContent = "Ubaci PDF ponude ili skice.";
-      return;
     }
-    const found = parsaj(text);
-    if(!found.length){
-      info.className = "warn";
-      info.textContent = "Na ovoj skici mjere su samo na crtežu (npr. SchueCal). Upiši otvore ručno ili pošalji skicu ovdje u chat.";
-      const ime0 = parsajKupac(text);
-      if(ime0) document.getElementById("kupac").value = ime0;
-      return;
-    }
-    otvori = found;
-    const ime = parsajKupac(text);
-    const kupacEl = document.getElementById("kupac");
-    if(ime){
-      kupacEl.value = ime;
-    }
-    const otv = found.filter(o=>o.tip!=="dodatak");
-    const dod = found.length - otv.length;
-    const komSve = otv.reduce((a,o)=>a+komBroj(o),0);
-    const ralM = otv.reduce((a,o)=>a+komBroj(o)*2*((Number(o.wmm)||0)+(Number(o.hmm)||0))/1000,0);
-    info.className = "ok";
-    info.textContent = "Učitano otvora: "+otv.length+" · komada: "+komSve+" · RAL opseg: "+fmt(ralM)+" m′" + (dod ? " · grilje/komarnici ne ulaze u zbroj: "+dod : "") + (ime ? " · Kupac: "+ime : "");
-    crtaj(true);
-  }catch(e){
-    info.className = "warn";
-    info.textContent = "Greška: " + (e.message||e);
+    return text;
   }
+  if(f.type.startsWith("image/") && window.Tesseract){
+    info.textContent = oznaka + "Čitam sliku skice…";
+    const url = await new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=rej; r.readAsDataURL(f); });
+    const { data } = await Tesseract.recognize(url, "eng");
+    return data.text||"";
+  }
+  return null;
+}
+
+function esc(t){ return String(t).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+function ralOpseg(lista){
+  return lista.filter(o=>o.tip!=="dodatak").reduce((a,o)=>a+komBroj(o)*2*((Number(o.wmm)||0)+(Number(o.hmm)||0))/1000,0);
+}
+
+async function ucitaj(el){
+  const files = Array.from((el.files)||[]);
+  if(!files.length) return;
+  const info = document.getElementById("info");
+  const vise = files.length > 1;
+  const sve = [];
+  const izvjestaj = [];
+  let ime = "";
+  for(let n=0;n<files.length;n++){
+    const f = files[n];
+    const oznaka = vise ? "("+(n+1)+"/"+files.length+") " : "";
+    info.className = "ok";
+    info.textContent = oznaka + "Čitam " + f.name + "…";
+    try{
+      const text = await procitajTekst(f, info, oznaka);
+      if(text===null){ izvjestaj.push({ime:f.name, greska:"nije PDF ni slika"}); continue; }
+      if(!ime) ime = parsajKupac(text);
+      const found = parsaj(text);
+      if(!found.length){ izvjestaj.push({ime:f.name, greska:"nisu nađene mjere — upiši ručno"}); continue; }
+      const brM = text.match(/Ponuda\s*br\.?\s*([\w\-\/]+)/i);
+      const br = brM ? brM[1] : f.name.replace(/\.[^.]+$/,"").slice(0,20);
+      if(vise) found.forEach(o=>{ o.naziv = br + " · " + (o.naziv||"Otvor"); });
+      sve.push(...found);
+      const otv = found.filter(o=>o.tip!=="dodatak");
+      izvjestaj.push({ime:br, otvora:otv.length, kom:otv.reduce((a,o)=>a+komBroj(o),0), dod:found.length-otv.length, m:ralOpseg(found)});
+    }catch(e){
+      izvjestaj.push({ime:f.name, greska:(e.message||String(e))});
+    }
+  }
+  const greske = izvjestaj.filter(r=>r.greska);
+  if(!sve.length){
+    info.className = "warn";
+    info.innerHTML = greske.map(r=>esc(r.ime)+": "+esc(r.greska)).join("<br>") || "Ništa nije učitano.";
+    if(ime) document.getElementById("kupac").value = ime;
+    return;
+  }
+  otvori = sve;
+  if(ime) document.getElementById("kupac").value = ime;
+  const otvSve = sve.filter(o=>o.tip!=="dodatak");
+  const dodSve = sve.length - otvSve.length;
+  const komSve = otvSve.reduce((a,o)=>a+komBroj(o),0);
+  let html = "Učitano otvora: "+otvSve.length+" · komada: "+komSve+" · RAL opseg: <b>"+fmt(ralOpseg(sve))+" m′</b>"
+    + (dodSve ? " · grilje/komarnici ne ulaze u zbroj: "+dodSve : "") + (ime ? " · Kupac: "+esc(ime) : "");
+  if(vise){
+    html += "<br><span style='font-size:11px'>" + izvjestaj.map(r=> r.greska
+      ? "<span style='color:#e66'>✗ "+esc(r.ime)+": "+esc(r.greska)+"</span>"
+      : "✓ "+esc(r.ime)+": "+r.kom+" kom · "+fmt(r.m)+" m′"+(r.dod?" ("+r.dod+" grilja/komarnika izbačeno)":"")).join("<br>") + "</span>";
+  }
+  info.className = greske.length ? "warn" : "ok";
+  if(greske.length) html = "<b>Pažnja: "+greske.length+" od "+files.length+" datoteka nije učitano!</b><br>" + html;
+  const imena = izvjestaj.filter(r=>!r.greska).map(r=>r.ime);
+  const dupli = [...new Set(imena.filter((x,i)=>imena.indexOf(x)!==i))];
+  if(dupli.length){
+    info.className = "warn";
+    html = "<b>Pažnja: ista ponuda učitana više puta ("+esc(dupli.join(", "))+") — zbrojena je duplo!</b><br>" + html;
+  }
+  info.innerHTML = html;
+  crtaj(true);
 }
 
 function dodaj(){
