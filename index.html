@@ -43,6 +43,15 @@ td{padding:5px 4px;border-bottom:1px solid #e6e6e6}
 .totals div{display:flex;justify-content:space-between;padding:4px 8px}
 .grand{background:#c41e3a;color:#fff;font-weight:700}
 .nap{margin-top:6mm;font-size:9px;line-height:1.45}
+.zar{margin-top:12px;background:#10261c;border:1px solid #2d6a4f;border-radius:6px;padding:8px}
+.zar summary{cursor:pointer;font-size:12px;font-weight:700;color:#9fdfb3}
+.mat{display:grid;grid-template-columns:18px 1fr 62px 56px;gap:4px;align-items:center;font-size:11px;margin-top:5px}
+.mat input{padding:4px 5px;font-size:12px}
+.mat .nz{color:#eee;line-height:1.2}
+.mat .nz small{color:#9aa;display:block}
+.zr{display:flex;justify-content:space-between;font-size:12px;padding:3px 0;border-bottom:1px solid #24443a}
+.zr.big{font-size:16px;font-weight:700;color:#9fdfb3;border:0;padding-top:6px}
+.zr.neg{color:#ff8a80}
 @page{size:A4;margin:8mm}
 @media print{.panel,.no-print{display:none!important}.app{display:block}.preview{padding:0}.sheet{box-shadow:none;width:auto;padding:0}}
 @media(max-width:980px){.app{grid-template-columns:1fr}}
@@ -78,6 +87,21 @@ td{padding:5px 4px;border-bottom:1px solid #e6e6e6}
 
   <label>2. Izbornik — kvačica ide u ponudu</label>
   <div id="radovi"></div>
+
+  <details class="no-print zar" id="zarBox" open>
+    <summary>3. Moja zarada — vidim samo ja, ne ide u ponudu</summary>
+    <label>Sustav brtvljenja</label>
+    <select id="sustav" onchange="promijeniSustav(this.value)">
+      <option value="trake">Trake SWS Extra (unutra 70 mm + vani 100 mm)</option>
+      <option value="tekuca">Tekuća membrana Soudatight (LQ unutra + Hybrid vani)</option>
+    </select>
+    <div id="materijali"></div>
+    <button class="btn btn-g" style="margin-top:6px;padding:6px" onclick="dodajMaterijal()">+ Dodaj materijal</button>
+    <label>Ostali troškovi za ovaj posao € (radnici, prijevoz…)</label>
+    <input id="ostalo" type="number" step="0.01" inputmode="decimal" oninput="spremiMat();crtajZaradu()">
+    <div id="zarada"></div>
+    <button class="btn" style="background:#3a3a55;color:#fff;margin-top:6px;padding:5px 8px;font-size:11px" onclick="vratiMaterijale()">Vrati cijene iz Soudal kalkulacije (10/2026)</button>
+  </details>
 
   <button class="btn btn-red" onclick="window.print()">Print / PDF</button>
   <button class="btn btn-g" onclick="podijeli()">Podijeli (WhatsApp, mail, GoodNotes…)</button>
@@ -158,8 +182,8 @@ function oznaci(o, opis){
   }
   return o;
 }
-function metara(rad){
-  return otvori.reduce((s,o)=>{
+function metara(rad, lista){
+  return (lista||otvori).reduce((s,o)=>{
     if(o.tip==="dodatak") return s;
     if(rad.tip==="prozor" && o.tip!=="prozor") return s;
     if(rad.tip==="pod" && o.tip!=="pod") return s;
@@ -501,6 +525,7 @@ async function ucitaj(el){
       if(!found.length){ izvjestaj.push({ime:f.name, greska:"nisu nađene mjere — upiši ručno"}); continue; }
       const brM = text.match(/Ponuda\s*br\.?\s*([\w\-\/]+)/i);
       const br = brM ? brM[1] : f.name.replace(/\.[^.]+$/,"").slice(0,20);
+      found.forEach(o=>{ o.izvor = br; });
       if(vise) found.forEach(o=>{ o.naziv = br + " · " + (o.naziv||"Otvor"); });
       sve.push(...found);
       const otv = found.filter(o=>o.tip!=="dodatak");
@@ -658,6 +683,114 @@ function crtajPonudu(){
       </div>
     </div>
   `;
+  crtajZaradu();
+}
+
+// ===== MOJA ZARADA (samo u panelu, nikad u ponudi/PDF-u) =====
+// Cijene i potrošnja iz "Soudal kalkulacija dužni metar … 10/2026 Portal.xlsx".
+// baza: "ral" = RAL opseg (sve 4 strane), "epdm" = donja širina otvora (stavka EPDM)
+const MAT_SUSTAVI = {
+  trake: [
+    {n:"SWS Extra Inside traka 70 mm × 30 m (unutra)", pak:"rola 30 m", c:19.72, m:30, baza:"ral"},
+    {n:"SWS Extra Outside traka 100 mm × 30 m (vani)", pak:"rola 30 m", c:28.28, m:30, baza:"ral"},
+    {n:"Flexifoam montažna pjena (RAL)", pak:"doza ≈ 20 m′", c:5.07, m:20, baza:"ral"},
+    {n:"Acryrub SWS akril — završna fuga unutra", pak:"kom ≈ 15 m′", c:1.80, m:15, baza:"ral"},
+    {n:"Soudaseal LM 215 — završna fuga vani", pak:"600 ml ≈ 12 m′", c:6.56, m:12, baza:"ral"},
+    {n:"Soudatight WP — podštok umjesto EPDM", pak:"5 kg ≈ 50 m′", c:35.40, m:50, baza:"epdm", off:true}
+  ],
+  tekuca: [
+    {n:"Soudatight LQ unutarnja membrana 4,5 kg", pak:"kanta ≈ 100 m′", c:23.28, m:100, baza:"ral"},
+    {n:"Soudatight Hybrid 600 ml (vani)", pak:"600 ml ≈ 8 m′", c:12.12, m:8, baza:"ral"},
+    {n:"Flexifoam montažna pjena (RAL)", pak:"doza ≈ 20 m′", c:5.07, m:20, baza:"ral"},
+    {n:"Soudaseal LM 215 — završna fuga vani", pak:"600 ml ≈ 12 m′", c:6.56, m:12, baza:"ral"},
+    {n:"Okapnice, plastične maske (unutra + vani)", pak:"po m′", c:0.20, m:1, baza:"ral"},
+    {n:"Četka", pak:"po poslu (upiši)", c:0, m:0, baza:"posao"},
+    {n:"Soudatight WP — podštok umjesto EPDM", pak:"5 kg ≈ 50 m′", c:35.40, m:50, baza:"epdm", off:true}
+  ]
+};
+let mat = (function(){
+  try{ const s = JSON.parse(localStorage.getItem("ral-materijal-v1")||"null"); if(s && s.lista) return s; }catch(e){}
+  return {sustav:"trake", lista: JSON.parse(JSON.stringify(MAT_SUSTAVI.trake)), ostalo:""};
+})();
+function spremiMat(){
+  const o = document.getElementById("ostalo"); if(o) mat.ostalo = o.value;
+  try{ localStorage.setItem("ral-materijal-v1", JSON.stringify(mat)); }catch(e){}
+}
+function promijeniSustav(s){
+  mat.sustav = s; mat.lista = JSON.parse(JSON.stringify(MAT_SUSTAVI[s]));
+  spremiMat(); crtajMaterijale();
+}
+function vratiMaterijale(){ promijeniSustav(document.getElementById("sustav").value); }
+function dodajMaterijal(){ mat.lista.push({n:"Novi materijal", pak:"", c:0, m:1, baza:"ral"}); spremiMat(); crtajMaterijale(); }
+function setMat(i,k,val){ mat.lista[i][k] = (k==="off") ? !val : (k==="n" ? val : Number(String(val).replace(",","."))||0); spremiMat(); crtajZaradu(); }
+function bazaM(b, lista){
+  if(b==="epdm") return metara(RADOVI.find(r=>r.id==="epdm"), lista);
+  if(b==="posao") return 1;
+  return metara(RADOVI[0], lista);
+}
+function trosakMat(lista){
+  return mat.lista.reduce((a,x)=>{
+    if(x.off) return a;
+    if(x.baza==="epdm" && !uklj.epdm) return a;
+    if(x.baza==="posao") return a + (Number(x.c)||0);
+    const m = bazaM(x.baza, lista);
+    return a + (x.m>0 ? m/x.m*(Number(x.c)||0) : 0);
+  },0);
+}
+function prihod(lista){
+  return RADOVI.filter(r=>uklj[r.id]).reduce((a,r)=>a+metara(r,lista)*(Number(cijena[r.id])||0),0);
+}
+function crtajMaterijale(){
+  const box = document.getElementById("materijali"); if(!box) return;
+  document.getElementById("sustav").value = mat.sustav;
+  document.getElementById("ostalo").value = mat.ostalo||"";
+  box.innerHTML = `<div class="mat" style="color:#9aa;font-size:10px"><span></span><span>materijal</span><span>€ / pak.</span><span>m′ / pak.</span></div>` +
+    mat.lista.map((x,i)=>`<div class="mat">
+      <input type="checkbox" ${x.off?"":"checked"} onchange="setMat(${i},'off',this.checked)" style="width:auto">
+      <span class="nz"><input value="${String(x.n).replace(/"/g,"&quot;")}" onchange="setMat(${i},'n',this.value)" style="padding:3px 4px;font-size:11px;background:transparent;border-color:#24443a"><small id="mq-${i}"></small></span>
+      <input type="number" step="0.01" inputmode="decimal" value="${x.c}" oninput="setMat(${i},'c',this.value)">
+      <input type="number" step="0.1" inputmode="decimal" value="${x.m}" ${x.baza==="posao"?"disabled":""} oninput="setMat(${i},'m',this.value)">
+    </div>`).join("");
+  crtajZaradu();
+}
+function crtajZaradu(){
+  const out = document.getElementById("zarada"); if(!out) return;
+  mat.lista.forEach((x,i)=>{
+    const el = document.getElementById("mq-"+i); if(!el) return;
+    if(x.off){ el.textContent = "isključeno"; return; }
+    if(x.baza==="epdm" && !uklj.epdm){ el.textContent = "samo kad je uključen EPDM"; return; }
+    if(x.baza==="posao"){ el.textContent = fmt(x.c)+" € po poslu"; return; }
+    const m = bazaM(x.baza);
+    const pak = x.m>0 ? m/x.m : 0;
+    el.textContent = fmt(m)+" m′ → "+fmt(pak)+" ("+Math.ceil(pak-1e-9)+" kom kupiti) · "+fmt(pak*x.c)+" €";
+  });
+  const ralM = metara(RADOVI[0]);
+  const pr = prihod();
+  const mt = trosakMat();
+  const os = Number(String(mat.ostalo||"").replace(",","."))||0;
+  const z = pr - mt - os;
+  let h = `<div style="margin-top:8px">
+    <div class="zr"><span>Prihod (ponuda bez PDV-a)</span><b>${fmt(pr)} €</b></div>
+    <div class="zr"><span>Materijal</span><b>− ${fmt(mt)} €</b></div>
+    ${os?`<div class="zr"><span>Ostali troškovi</span><b>− ${fmt(os)} €</b></div>`:""}
+    <div class="zr big ${z<0?"neg":""}"><span>ZARADA</span><span>${fmt(z)} €</span></div>
+    <div style="font-size:11px;color:#9aa">${pr?("marža "+fmt(z/pr*100)+" % · "):""}${ralM?("materijal "+fmt(mt/ralM)+" €/m′ RAL · zarada "+fmt(z/ralM)+" €/m′ RAL"):"učitaj ponudu"}</div>
+  </div>`;
+  const izvori = [...new Set(otvori.map(o=>o.izvor).filter(Boolean))];
+  if(izvori.length > 1){
+    // materijal i prihod po ponudi; "četka" i ostali troškovi dijele se po RAL metrima
+    const fiks = mat.lista.filter(x=>!x.off && x.baza==="posao").reduce((a,x)=>a+(Number(x.c)||0),0) + os;
+    h += `<div style="margin-top:8px;font-size:11px;color:#9fdfb3;font-weight:700">Po ponudi</div>
+      <table style="font-size:11px;color:#eee;margin-top:3px"><tr style="color:#9aa"><td>ponuda</td><td class="r">RAL m′</td><td class="r">prihod</td><td class="r">trošak</td><td class="r">zarada</td></tr>` +
+      izvori.map(br=>{
+        const l = otvori.filter(o=>o.izvor===br);
+        const m = metara(RADOVI[0], l);
+        const p = prihod(l);
+        const t = trosakMat(l) - mat.lista.filter(x=>!x.off && x.baza==="posao").reduce((a,x)=>a+(Number(x.c)||0),0) + (ralM ? fiks*m/ralM : 0);
+        return `<tr><td>${br}</td><td class="r">${fmt(m)}</td><td class="r">${fmt(p)}</td><td class="r">${fmt(t)}</td><td class="r" style="color:${p-t<0?"#ff8a80":"#9fdfb3"}"><b>${fmt(p-t)}</b></td></tr>`;
+      }).join("") + `</table>`;
+  }
+  out.innerHTML = h;
 }
 
 function imeDatoteke(){
@@ -762,6 +895,7 @@ async function podijeli(){
 document.getElementById("datum").value = danas();
 document.getElementById("broj").value = "R-"+new Date().toISOString().slice(2,10).replace(/-/g,"")+"-001";
 crtaj();
+crtajMaterijale();
 </script>
 </body>
 </html>
